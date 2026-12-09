@@ -1,6 +1,6 @@
 #include "assembler.h"
 #include <stdio.h>
-#include "thirdparty/keystone/include/keystone/x86.h"
+#include <keystone/x86.h>
 
 Assembler::Assembler()
 {

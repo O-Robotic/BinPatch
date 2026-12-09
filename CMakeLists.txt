@@ -48,14 +48,19 @@ set(ZYDIS_BUILD_DOXYGEN OFF CACHE BOOL "" FORCE)
 add_subdirectory(thirdparty/zydis SYSTEM)
 
 add_executable(BinPatch 
-    main.cpp
-    pattern_utils.h
-    pattern_utils.cpp
-    assembler.h
-    assembler.cpp
-    dissasembler.h
-    dissasembler.cpp
-    yaml_utils.h
+    src/main.cpp
+    src/pattern_utils.h
+    src/pattern_utils.cpp
+    src/assembler.h
+    src/assembler.cpp
+    src/dissasembler.h
+    src/dissasembler.cpp
+    src/yaml_utils.h
+)
+
+target_include_directories(${PROJECT_NAME} PRIVATE
+	src
+	thirdparty/keystone/include
 )
 
 target_compile_options(${PROJECT_NAME} PRIVATE
