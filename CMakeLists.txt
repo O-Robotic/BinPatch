@@ -55,7 +55,10 @@ add_executable(BinPatch
     src/assembler.cpp
     src/dissasembler.h
     src/dissasembler.cpp
+	src/imports.h
+    src/imports.cpp
     src/yaml_utils.h
+    src/yaml_utils.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
