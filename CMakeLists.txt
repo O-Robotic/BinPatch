@@ -57,6 +57,8 @@ add_executable(BinPatch
     src/dissasembler.cpp
 	src/imports.h
     src/imports.cpp
+    src/exports.h
+    src/exports.cpp
     src/yaml_utils.h
     src/yaml_utils.cpp
 	src/stdafx.h
