@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <vector>
 #include <string>
@@ -59,21 +60,37 @@ static LIEF::PE::Section* AllocateCaveSection(LIEF::PE::Binary& binary, size_t t
     return added;
 }
 
+static LIEF::PE::Builder::config_t PatchBuilderConfig()
+{
+    const LIEF::PE::Builder::config_t config{.resources = false, .relocations = false, .load_configuration = false, .tls = false, .debug = false};
+    return config;
+}
+
 struct CodePatchCtx
 {
 public:
     explicit CodePatchCtx(std::unique_ptr<LIEF::PE::Binary>& bin) : m_LoadedPE(bin) {
     }
 
-    void CommitExecutableChanges()
+    bool RebuildDirectories(bool bRebuildImports, bool bRebuildExports)
     {
-        LIEF::PE::Builder::config_t config;
-        config.imports = true;
-        config.exports = true;
+        if (!bRebuildImports && !bRebuildExports)
+            return true;
+
+        auto config = PatchBuilderConfig();
+        config.imports = bRebuildImports;
+        config.exports = bRebuildExports;
+
         LIEF::PE::Builder builder(*m_LoadedPE, config);
-        builder.build();
-        const std::vector<uint8_t>& build = builder.get_build();
-        m_LoadedPE = LIEF::PE::Parser::parse(build);
+        if (!builder.build())
+            return false;
+
+        auto rebuilt = LIEF::PE::Parser::parse(builder.get_build());
+        if (!rebuilt)
+            return false;
+
+        m_LoadedPE = std::move(rebuilt);
+        return true;
     }
 
     bool SetupCodePatch(const ryml::ConstNodeRef& patchJson)
@@ -373,9 +390,24 @@ private:
     uint64_t m_nEstimatedCaveSize = 0;
 };
 
+struct ImportEdits {
+    std::vector<LIEF::PE::Import> pending;
+    bool forceRebuild = false;
 
+    auto GetPendingImport(std::string_view name)
+    {
+        return std::find_if(pending.begin(), pending.end(),
+            [name](const auto& import) { return import.name() == name; });
+    }
 
-static bool AddImportEntry(LIEF::PE::Import& import_, const ryml::ConstNodeRef& entry)
+    LIEF::PE::Import& GetOrCreatePendingImport(std::string_view name)
+    {
+        const auto found = GetPendingImport(name);
+        return found == pending.end() ? pending.emplace_back(name) : *found;
+    }
+};
+
+static bool AddImportEntry(LIEF::PE::Import& import_, const ryml::ConstNodeRef& entry, LIEF::PE::PE_TYPE type)
 {
     if (!entry.is_map())
         return false;
@@ -400,7 +432,8 @@ static bool AddImportEntry(LIEF::PE::Import& import_, const ryml::ConstNodeRef& 
         }
 
         printf("Adding import entry with ordinal %" PRIu32 "\n", ordinal);
-        LIEF::PE::ImportEntry importEntry((1ull << 63) | ordinal, LIEF::PE::PE_TYPE::PE32_PLUS);
+        const uint64_t ordinalFlag = type == LIEF::PE::PE_TYPE::PE32_PLUS ? 1ull << 63 : 1ull << 31;
+        LIEF::PE::ImportEntry importEntry(ordinalFlag | ordinal, type);
         import_.add_entry(importEntry);
     }
     else if (bNameNodeValid)
@@ -418,8 +451,21 @@ static bool AddImportEntry(LIEF::PE::Import& import_, const ryml::ConstNodeRef& 
     return true;
 }
 
-static bool RemoveImportEntry(LIEF::PE::Import& import_, ryml::ConstNodeRef entry)
+static bool RemoveImportEntry(LIEF::PE::Binary& binary, std::string_view moduleName, ryml::ConstNodeRef entry, ImportEdits& edits)
 {
+    auto removeImport = [&binary, &moduleName, &edits]<typename T>(T entry) -> bool {
+        for (auto& import : binary.imports())
+        {
+            if (import.name() == moduleName && import.remove_entry(entry))
+            {
+                edits.forceRebuild = true;
+                return true;
+            }
+        }
+        const auto added = edits.GetPendingImport(moduleName);
+        return added != edits.pending.end() && added->remove_entry(entry);
+    };
+
     const bool bHasOrdinal = entry.has_child("ordinal");
     const bool bHasName = entry.has_child("name");
 
@@ -444,7 +490,7 @@ static bool RemoveImportEntry(LIEF::PE::Import& import_, ryml::ConstNodeRef entr
             return false;
         }
 
-        if (import_.remove_entry(ordinal))
+        if (removeImport(ordinal))
         {
             printf("Removed import entry with ordinal %" PRIu32 "\n", ordinal);
         }
@@ -469,7 +515,7 @@ static bool RemoveImportEntry(LIEF::PE::Import& import_, ryml::ConstNodeRef entr
             return false;
         }
 
-        if (import_.remove_entry(name))
+        if (removeImport(name))
         {
             printf("Removed import entry with name %.*s\n", static_cast<int>(name.length()), name.data());
         }
@@ -483,7 +529,7 @@ static bool RemoveImportEntry(LIEF::PE::Import& import_, ryml::ConstNodeRef entr
     return true;
 }
 
-static bool ProcessImportAdd(LIEF::PE::Binary& binary, const ryml::ConstNodeRef importDef)
+static bool ProcessImportAdd(LIEF::PE::Binary& binary, ImportEdits& edits, const ryml::ConstNodeRef importDef)
 {
     if (!importDef.is_map())
     {
@@ -499,25 +545,25 @@ static bool ProcessImportAdd(LIEF::PE::Binary& binary, const ryml::ConstNodeRef 
     }
 
     const ryml::ConstNodeRef entries = importDef.find_child("entries");
-    if (entries.invalid() || !entries.is_seq())
+    if (entries.invalid() || !entries.is_seq() || entries.num_children() == 0)
     {
         fprintf(stderr, "Import definition must have at least one entry\n");
         return false;
     }
 
     printf("Adding import %.*s\n", static_cast<int>(moduleName.length()), moduleName.data());
-    LIEF::PE::Import& new_import = binary.add_import(moduleName);
+    LIEF::PE::Import& new_import = edits.GetOrCreatePendingImport(moduleName);
 
     for (const ryml::ConstNodeRef entry : entries.children())
     {
-        if (!AddImportEntry(new_import, entry))
+        if (!AddImportEntry(new_import, entry, binary.type()))
             return false;
     }
 
     return true;
 }
 
-static bool ProcessImportEdit(LIEF::PE::Binary& binary, const ryml::ConstNodeRef importDef)
+static bool ProcessImportEdit(LIEF::PE::Binary& binary, ImportEdits& edits, const ryml::ConstNodeRef importDef)
 {
     std::string_view moduleName;
     if (!YamlGetStringView(importDef, "module", moduleName))
@@ -528,13 +574,20 @@ static bool ProcessImportEdit(LIEF::PE::Binary& binary, const ryml::ConstNodeRef
 
     if (YamlGetBool(importDef, "remove", false))
     {
-        binary.remove_import(moduleName);
+        std::erase_if(edits.pending, [&](const auto& e) {
+            if (e.name() != moduleName) return false;
+            printf("Removing import %.*s that was added in the patch definition\n", static_cast<int>(moduleName.length()), moduleName.data());
+            return true;
+        });
+
+        //Remove all instances of the import
+        while (binary.remove_import(moduleName))
+            edits.forceRebuild = true;
+        
         return true;
     }
 
-    LIEF::PE::Import* pImport = binary.get_import(moduleName);
-
-    if (!pImport)
+    if (!binary.get_import(moduleName) && edits.GetPendingImport(moduleName) == edits.pending.end())
     {
         fprintf(stderr, "No import exists for module %.*s\n", static_cast<int>(moduleName.length()), moduleName.data());
         return false;
@@ -553,29 +606,30 @@ static bool ProcessImportEdit(LIEF::PE::Binary& binary, const ryml::ConstNodeRef
         if (!YamlGetStringView(entry, "op", op))
         {
             fprintf(stderr, "Import entry modification specified with no op\n");
-            continue;
+            return false;
         }
 
         if (op == "add")
         {
-            if (!AddImportEntry(*pImport, entry))
+            if (!AddImportEntry(edits.GetOrCreatePendingImport(moduleName), entry, binary.type()))
                 return false;
         }
         else if (op == "remove")
         {
-            if (!RemoveImportEntry(*pImport, entry))
+            if (!RemoveImportEntry(binary, moduleName, entry, edits))
                 return false;
         }
         else
         {
-            assert(0);
+            fprintf(stderr, "Unknown import entry op %.*s\n", static_cast<int>(op.length()), op.data());
+            return false;
         }
     }
 
     return true;
 }
 
-static bool ProcessImport(LIEF::PE::Binary& binary, const ryml::ConstNodeRef importDef)
+static bool ProcessImport(LIEF::PE::Binary& binary, ImportEdits& edits, const ryml::ConstNodeRef importDef)
 {
     std::string_view mode;
     if (!YamlGetStringView(importDef, "mode", mode))
@@ -585,15 +639,15 @@ static bool ProcessImport(LIEF::PE::Binary& binary, const ryml::ConstNodeRef imp
     
     if (mode == "add")
     {
-        return ProcessImportAdd(binary, importDef);
+        return ProcessImportAdd(binary, edits, importDef);
     }
     
     if(mode == "edit")
     {
-        return ProcessImportEdit(binary, importDef);
+        return ProcessImportEdit(binary, edits, importDef);
     }
     
-    assert(0);
+    fprintf(stderr, "Unknown import mode %.*s\n", static_cast<int>(mode.length()), mode.data());
     return false;
 }
 
@@ -649,6 +703,11 @@ static bool ProcessExportAdd(LIEF::PE::Binary& binary, const ryml::ConstNodeRef 
 
         const auto [bytes, mask] = PatternToMaskedBytes(sigString);
         const uint8_t* pAddress = FindPattern(sectionData, bytes, mask);
+        if (!pAddress)
+        {
+            fprintf(stderr, "Export signature not found\n");
+            return false;
+        }
 
         const uint32_t offset = static_cast<uint32_t>(pAddress - sectionData.data());
         rva = (uint32_t)pSection->virtual_address() + offset;
@@ -697,16 +756,10 @@ static bool ProcessExport(LIEF::PE::Binary& binary, const ryml::ConstNodeRef exp
     }
 
     if (op == "add")
-    {
-        if (!ProcessExportAdd(binary, exportDef))
-            return false;
-    }
-    else
-    {
-        assert(0);
-    }
+        return ProcessExportAdd(binary, exportDef);
 
-    return true;
+    fprintf(stderr, "Unknown export op %.*s\n", static_cast<int>(op.length()), op.data());
+    return false;
 }
 
 static bool ProcessDataPatch(LIEF::PE::Binary& binary, const ryml::ConstNodeRef dataDef)
@@ -788,7 +841,7 @@ static bool UpdateChecksumOnDisk(const std::string& path, uint32_t checksum) {
     return true;
 }
 
-static bool ProcessImportsDef(ryml::Tree& tree, LIEF::PE::Binary& pe)
+static bool ProcessImportsDef(ryml::Tree& tree, LIEF::PE::Binary& pe, bool& bRebuildNeeded)
 {
     const ryml::ConstNodeRef imports = tree.crootref().find_child("imports");
     
@@ -800,49 +853,66 @@ static bool ProcessImportsDef(ryml::Tree& tree, LIEF::PE::Binary& pe)
         return false;
     }
 
-    if (imports.num_children() == 0)
-        return true;
+    ImportEdits edits;
 
     for (const ryml::ConstNodeRef import : imports)
     {
-        if (!ProcessImport(pe, import))
+        if (!ProcessImport(pe, edits, import))
             return false;
+    }
+
+    bRebuildNeeded = edits.forceRebuild;
+    for (auto& import : edits.pending)
+    {
+        if (import.entries().empty())
+            continue;
+        pe.add_import(import.name()) = std::move(import);
+        bRebuildNeeded = true;
     }
 
     return true;
 }
 
-static bool ProcessExportsDef(ryml::Tree& tree, LIEF::PE::Binary& pe)
+static bool ProcessExportsDef(ryml::Tree& tree, LIEF::PE::Binary& pe, bool& rebuild)
 {
     const ryml::ConstNodeRef exports = tree.crootref().find_child("exports");
-    if (exports.invalid())
+    if (exports.invalid() || (exports.has_val() && exports.val_is_null()))
         return true;
-
     if (!exports.is_map())
         return false;
 
-    if (YamlGetBool(exports, "clear", false)) {
-        if (pe.has_exports())
-        {
-            LIEF::PE::Export exportTable;
-            pe.set_export(exportTable);
-        }
-    }
-
-    ryml::ConstNodeRef exportEntries = exports.find_child("entries");
-
-    if (exportEntries.invalid() || (exportEntries.has_val() && exportEntries.val_is_null()))
-        return true;
-
-    if (!exportEntries.is_seq())
+    const auto entries = exports.find_child("entries");
+    const bool hasEntries = !entries.invalid() && !(entries.has_val() && entries.val_is_null());
+    if (hasEntries && !entries.is_seq())
         return false;
 
-    if (exportEntries.num_children() == 0)
-        return true;
-
-    for (const ryml::ConstNodeRef exportEntry : exportEntries.children())
+    const bool replace = hasEntries && entries.num_children() != 0;
+    if (YamlGetBool(exports, "clear", false))
     {
-        ProcessExport(pe, exportEntry);
+        if (!replace)
+        {
+            if (auto* directory = pe.export_dir())
+            {
+                directory->RVA(0);
+                directory->size(0);
+            }
+            return true;
+        }
+
+        LIEF::PE::Export exportTable;
+        if (const auto* oldExports = pe.get_export())
+            exportTable.name(std::string(oldExports->name()));
+        pe.set_export(exportTable);
+    }
+
+    if (replace)
+    {
+        for (const auto& entry : entries.children())
+        {
+            if (!ProcessExport(pe, entry))
+                return false;
+        }
+        rebuild = true;
     }
 
     return true;
@@ -1019,17 +1089,23 @@ int main(int argc, char** argv)
 
     CodePatchCtx patch_context(pe);
 
-    if (!ProcessImportsDef(tree, *pe))
+    bool rebuildImports = false;
+    if (!ProcessImportsDef(tree, *pe, rebuildImports))
     {
         return EXIT_FAILURE;
     }
 
-    if (!ProcessExportsDef(tree, *pe))
+    bool rebuildExports = false;
+    if (!ProcessExportsDef(tree, *pe, rebuildExports))
     {
         return EXIT_FAILURE;
     }
 
-    patch_context.CommitExecutableChanges();
+    if (!patch_context.RebuildDirectories(rebuildImports, rebuildExports))
+    {
+        fprintf(stderr, "Failed to rebuild PE directories\n");
+        return EXIT_FAILURE;
+    }
 
     if (!ProcessSymbolsDef(tree, patch_context))
     {
@@ -1047,10 +1123,7 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
-    LIEF::PE::Builder::config_t config;
-    config.imports = true;
-    config.exports = true;
-
+    const auto config = PatchBuilderConfig();
     pe->optional_header().checksum(0);
     pe->write(outputPath, config);
 
