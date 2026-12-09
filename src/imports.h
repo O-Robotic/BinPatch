@@ -1,8 +1,4 @@
-#include "LIEF/PE/Binary.hpp"
-#include "LIEF/PE/Section.hpp"
-#include "LIEF/PE/Import.hpp"
-#include <ryml.hpp>
-#include <vector>
+#pragma once
 
 struct ImportEdits {
     std::vector<LIEF::PE::Import> pending;

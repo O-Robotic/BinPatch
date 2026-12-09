@@ -1,28 +1,7 @@
-#include <algorithm>
-#include <iostream>
-#include <vector>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <span>
-#include <format>
-#include <filesystem>
-#include <cstdint>
-
-#include "pattern_utils.h"
-#include "assembler.h"
-#include "dissasembler.h"
-
-#include <LIEF/LIEF.hpp>
-#include <LIEF/PE.hpp>
-
-#include "LIEF/PE/Binary.hpp"
-#include "LIEF/PE/Section.hpp"
-#include "LIEF/PE/Import.hpp"
-#include <inttypes.h>
-
-#include <c4/base64.hpp>
-#include <ryml.hpp>
+#include <stdafx.h>
+#include <assembler.h>
+#include <dissasembler.h>
+#include <pattern_utils.h>
 #include "yaml_utils.h"
 #include <imports.h>
 

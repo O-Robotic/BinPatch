@@ -1,3 +1,4 @@
+#include <stdafx.h>
 #include <imports.h>
 #include <yaml_utils.h>
 #include <variant>

@@ -1,5 +1,5 @@
+#include <stdafx.h>
 #include "assembler.h"
-#include <stdio.h>
 #include <keystone/x86.h>
 
 Assembler::Assembler()

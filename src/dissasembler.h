@@ -1,10 +1,5 @@
 #pragma once
 #include "Zydis/Zydis.h"
-#include <string>
-#include <span>
-#include <vector>
-#include <optional>
-#include <cstdint>
 
 class Disassembler
 {

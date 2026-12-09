@@ -1,10 +1,4 @@
 #pragma once
-#include <vector>
-#include <optional>
-#include <cstdint>
-#include <unordered_map>
-#include <string>
-
 typedef struct ks_struct ks_engine;
 
 class Assembler

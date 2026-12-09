@@ -59,11 +59,16 @@ add_executable(BinPatch
     src/imports.cpp
     src/yaml_utils.h
     src/yaml_utils.cpp
+	src/stdafx.h
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
 	src
 	thirdparty/keystone/include
+)
+
+target_precompile_headers(${PROJECT_NAME} PRIVATE 
+	src/stdafx.h
 )
 
 target_compile_options(${PROJECT_NAME} PRIVATE

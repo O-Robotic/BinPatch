@@ -1,6 +1,4 @@
-#include <vector>
-#include <c4/base64.hpp>
-#include <ryml.hpp>
+#pragma once
 
 bool YamlGetByteList(ryml::ConstNodeRef seq, std::vector<uint8_t>& out);
 bool YamlGetBinary(ryml::ConstNodeRef val, std::vector<uint8_t>& out);

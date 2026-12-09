@@ -1,3 +1,4 @@
+#include <stdafx.h>
 #include <yaml_utils.h>
 
 bool YamlGetByteList(ryml::ConstNodeRef seq, std::vector<uint8_t>& out)

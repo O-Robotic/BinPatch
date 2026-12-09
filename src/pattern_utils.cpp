@@ -1,3 +1,4 @@
+#include <stdafx.h>
 #include "pattern_utils.h"
 #include <charconv>
 

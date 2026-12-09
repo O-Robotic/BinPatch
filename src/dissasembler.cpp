@@ -1,8 +1,6 @@
+#include <stdafx.h>
 #include "dissasembler.h"
-#include <format>
-#include <map>
 #include <Zydis/Formatter.h>
-#include <inttypes.h>
 
 extern bool g_bDebug;
 
